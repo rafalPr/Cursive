@@ -377,8 +377,8 @@ Cursive:RegisterEvent("SPELL_GO_SELF", function(itemId, spellID, casterGuid, tar
         local isBleedImmuneMob = mobName and mobName ~= "" and curses.bleedImmuneMobs[mobName]
         if not isBleedImmuneMob then
           local duration = curses:GetCurseDuration(spellID)
-          curses:ApplyCurse(spellID, targetGuid, GetTime(), duration)
-          if not curses.mobsThatBleed[targetGuid] then
+          local applied = curses:ApplyCurse(spellID, targetGuid, GetTime(), duration)
+          if applied and not curses.mobsThatBleed[targetGuid] then
             Cursive:ScheduleEvent(VerifyMeleeBleedApplied, 1, targetGuid, spellID)
           end
         end
@@ -647,7 +647,34 @@ function curses:ApplySharedCurse(sharedDebuffKey, spellID, targetGuid, startTime
 	}
 end
 
--- Apply curse from player
+-- A lower rank never replaces our own higher rank that is still active, so such a cast must not touch the timer
+local function IsBlockedByHigherRank(targetGuid, name, rank)
+	local activeCurse = curses.guids[targetGuid] and curses.guids[targetGuid][name]
+	if not activeCurse or not activeCurse.currentPlayer or activeCurse.rank <= rank then
+		return false
+	end
+
+	if curses:TimeRemaining(activeCurse) <= 0 then
+		return false
+	end
+
+	-- make sure it was not removed early (dispel, death)
+	local activeSpellID = activeCurse.appliedSpellID or activeCurse.spellID
+	local hasFreeAuraSlot = false
+	local auras = GetUnitField(targetGuid, "aura") or {}
+	for _, auraSpellID in pairs(auras) do
+		if auraSpellID == activeSpellID then
+			return true
+		elseif auraSpellID <= 0 then
+			hasFreeAuraSlot = true
+		end
+	end
+
+	-- at the client aura cap it may be active but hidden, so trust the timer
+	return not hasFreeAuraSlot
+end
+
+-- Apply curse from player, returns false if the cast could not replace the active curse
 function curses:ApplyCurse(spellID, targetGuid, startTime, duration)
 	-- clear pending cast
 	curses.pendingCast = {}
@@ -655,6 +682,10 @@ function curses:ApplyCurse(spellID, targetGuid, startTime, duration)
   local curseData = curses.trackedCurseIds[spellID]
   local name = curseData.name
   local rank = curseData.rank
+
+	if IsBlockedByHigherRank(targetGuid, name, rank) then
+		return false
+	end
 
 	if not curses.guids[targetGuid] then
 		curses.guids[targetGuid] = {}
@@ -669,6 +700,8 @@ function curses:ApplyCurse(spellID, targetGuid, startTime, duration)
 		targetGuid = targetGuid,
 		currentPlayer = true,
 	}
+
+	return true
 end
 
 function curses:UpdateCurse(spellID, targetGuid, startTime)
